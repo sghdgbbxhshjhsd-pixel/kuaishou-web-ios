@@ -85,6 +85,33 @@ struct ContentView: View {
                         Label("在 Safari 打开", systemImage: "safari")
                     }
                 }
+                Section("播放") {
+                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0],
+                            id: \.self) { r in
+                        Button {
+                            model.setRate(r)
+                        } label: {
+                            HStack {
+                                Label(r == 1 ? "倍速 1x（正常）"
+                                             : "倍速 \(r, specifier: "%g")x",
+                                      systemImage: "gauge.with.dots.needle.50percent")
+                                Spacer()
+                                if model.playbackRate == r {
+                                    Image(systemName: "checkmark")
+                                        .foregroundColor(.orange)
+                                }
+                            }
+                        }
+                    }
+                    Button {
+                        model.setSound(!model.soundOn)
+                    } label: {
+                        Label(model.soundOn ? "声音：开（点按静音）"
+                                            : "声音：关（点按开启）",
+                              systemImage: model.soundOn
+                              ? "speaker.wave.2" : "speaker.slash")
+                    }
+                }
                 Section("显示") {
                     Button {
                         model.showMenu = false
@@ -108,7 +135,7 @@ struct ContentView: View {
                     HStack {
                         Label("关于", systemImage: "info.circle")
                         Spacer()
-                        Text("快手网页版套壳 v1.0.2")
+                        Text("快手网页版套壳 v1.0.3")
                             .foregroundColor(.secondary)
                     }
                 }

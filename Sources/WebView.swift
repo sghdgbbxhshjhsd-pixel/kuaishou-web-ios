@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 import WebKit
 import UIKit
@@ -26,6 +27,27 @@ final class WebViewModel: NSObject, ObservableObject {
         ? true
         : UserDefaults.standard.bool(forKey: "desktopMode") {
         didSet { UserDefaults.standard.set(desktopMode, forKey: "desktopMode") }
+    }
+
+    @Published var playbackRate: Double =
+        UserDefaults.standard.object(forKey: "playbackRate") == nil
+        ? 1
+        : UserDefaults.standard.double(forKey: "playbackRate")
+    @Published var soundOn: Bool =
+        UserDefaults.standard.object(forKey: "soundOn") == nil
+        ? true
+        : UserDefaults.standard.bool(forKey: "soundOn")
+
+    func setRate(_ r: Double) {
+        playbackRate = r
+        UserDefaults.standard.set(r, forKey: "playbackRate")
+        webView?.evaluateJavaScript("window.ksSetRate && ksSetRate(\(r))")
+    }
+    func setSound(_ on: Bool) {
+        soundOn = on
+        UserDefaults.standard.set(on, forKey: "soundOn")
+        webView?.evaluateJavaScript(
+            "window.ksSetSound && ksSetSound(\(on ? "true" : "false"))")
     }
 
     weak var webView: WKWebView?
@@ -113,6 +135,7 @@ struct WebView: UIViewRepresentable {
 
         let scripts: [(String, WKUserScriptInjectionTime)] = [
             (Self.layoutScript, .atDocumentStart),
+            (Self.playerScript, .atDocumentEnd),
             (Self.optimizeScript, .atDocumentEnd),
             (Self.bgScript, .atDocumentEnd),
             (Self.readyScript, .atDocumentEnd)
@@ -124,6 +147,12 @@ struct WebView: UIViewRepresentable {
         config.userContentController.add(context.coordinator, name: "bgcolor")
         config.userContentController.add(context.coordinator, name: "ready")
 
+        // Background audio + sound even with silent switch on
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+        UIApplication.shared.isIdleTimerDisabled = true
+
         let webView = WKWebView(frame: .zero, configuration: config)
         webView.navigationDelegate = context.coordinator
         webView.uiDelegate = context.coordinator
@@ -131,6 +160,7 @@ struct WebView: UIViewRepresentable {
             ? WebViewModel.desktopUA : WebViewModel.mobileUA
         webView.allowsBackForwardNavigationGestures = false
         webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.bounces = false
         webView.isOpaque = false
         webView.backgroundColor = .black
         model.webView = webView
@@ -161,11 +191,11 @@ struct WebView: UIViewRepresentable {
         'body:has(.swiper-feed) .workbench{height:100dvh!important;overflow:hidden!important;background:#000!important}',
         'body:has(.swiper-feed) main{min-width:0!important;min-height:0!important;height:100dvh!important;display:block!important}',
         'body:has(.swiper-feed) .wb-right{width:100vw!important;height:100dvh!important}',
-        'body:has(.swiper-feed) .wb-container{padding:0!important;height:100dvh!important}',
-        'body:has(.swiper-feed) .wb-content{border-radius:0!important;height:100dvh!important;overflow:hidden!important}',
-        'body:has(.swiper-feed) .swiper-feed{width:100vw!important;height:100dvh!important}',
-        'body:has(.swiper-feed) .swiper-slide{width:100vw!important;height:100dvh!important}',
-        'body:has(.swiper-feed) .video-container,body:has(.swiper-feed) .VideoPlayer{width:100vw!important;height:100dvh!important;min-width:0!important;background:#000!important}',
+        'body:has(.swiper-feed) .wb-container{padding:0!important;height:100%!important}',
+        'body:has(.swiper-feed) .wb-content{border-radius:0!important;height:100%!important;overflow:hidden!important}',
+        'body:has(.swiper-feed) .swiper-feed{width:100vw!important;height:100%!important}',
+        'body:has(.swiper-feed) .swiper-slide{width:100vw!important;height:100%!important}',
+        'body:has(.swiper-feed) .video-container,body:has(.swiper-feed) .VideoPlayer{width:100vw!important;height:100%!important;min-width:0!important;background:#000!important}',
         'body:has(.swiper-feed) .VideoPlayer video{width:100%!important;height:100%!important;object-fit:cover!important}',
         // Right action rail: avatar/like/comment/collect/share, bottom-right
         'body:has(.swiper-feed) .video-interact-panel{position:absolute!important;right:6px!important;bottom:104px!important;left:auto!important;top:auto!important;z-index:30!important;font-size:13px!important;text-shadow:0 1px 4px rgba(0,0,0,.6)}',
@@ -175,11 +205,45 @@ struct WebView: UIViewRepresentable {
         'body:has(.swiper-feed) .control-wrapper{position:absolute!important;left:0!important;right:0!important;bottom:0!important;top:auto!important;z-index:31!important;font-size:12px!important;padding-bottom:env(safe-area-inset-bottom)!important}',
         // Prev/next arrows: bigger touch target, right edge
         'body:has(.swiper-feed) .prev-btn,body:has(.swiper-feed) .next-btn{width:40px!important;height:40px!important;z-index:30!important}',
-        // Comment sidebar: full-width sheet instead of 438px desktop panel
-        'body:has(.swiper-feed) .video-sidebar-layout{--sidebar-width:100vw!important}',
-        'body:has(.swiper-feed) .video-sidebar-layout .sidebar.isExpand{width:100vw!important}',
-        // Login modal must fit the phone width
-        'body:has(.swiper-feed) [class*="login-modal"],body:has(.swiper-feed) [class*="LoginModal"]{max-width:100vw!important}'
+        // Comment panel as bottom sheet: video keeps playing in the
+        // top area, comments occupy the lower ~55% and scroll inside.
+        // The desktop layout is a flex row (main-area + 438px sidebar);
+        // switching to column makes the sidebar a bottom drawer.
+        'body:has(.swiper-feed) .video-sidebar-layout{--sidebar-width:100vw!important;flex-direction:column!important}',
+        'body:has(.swiper-feed) .video-sidebar-layout .main-area{flex:1 1 auto!important;min-height:0!important;width:100vw!important}',
+        'body:has(.swiper-feed) .video-sidebar-layout .sidebar{width:100vw!important;height:0!important;flex:0 0 auto!important;transition:height .3s ease!important;border-radius:16px 16px 0 0!important;overflow:hidden!important;touch-action:pan-y!important}',
+        'body:has(.swiper-feed) .video-sidebar-layout .sidebar.isExpand{width:100vw!important;height:55dvh!important}',
+        'body:has(.swiper-feed) .video-sidebar-layout .sidebar .content-hider{width:100vw!important;height:100%!important}',
+        'body:has(.swiper-feed) .video-sidebar-layout .sidebar .content-hider .content{width:100vw!important;height:100%!important}',
+        'body:has(.swiper-feed) .comment-side .comment-list{overflow-y:auto!important;-webkit-overflow-scrolling:touch!important;overscroll-behavior:contain!important;padding-bottom:env(safe-area-inset-bottom)!important}',
+        // Expand/close button would sit offscreen (left:-73px desktop);
+        // pin it as a visible close chip at the sheet top-right.
+        'body:has(.swiper-feed) .video-sidebar-layout .sidebar .expand-btn{left:auto!important;right:10px!important;top:8px!important;z-index:40!important;transform:none!important}',
+        'body:has(.swiper-feed) .video-sidebar-layout .sidebar:not(.isExpand) .expand-btn{display:none!important}',
+        // While comments are open, keep the sheet clean: hide caption,
+        // action rail and controls (they return when the sheet closes)
+        'body:has(.video-sidebar-layout .sidebar.isExpand) .caption,body:has(.video-sidebar-layout .sidebar.isExpand) .video-interact-panel,body:has(.video-sidebar-layout .sidebar.isExpand) .control-wrapper{display:none!important}',
+        // Drag handle injected by player script
+        '#ks-sheet-handle{position:absolute;top:0;left:0;right:0;height:26px;z-index:39;display:flex;align-items:flex-start;justify-content:center;padding-top:7px;touch-action:none}',
+        '#ks-sheet-handle i{display:block;width:44px;height:5px;border-radius:3px;background:rgba(255,255,255,.45)}',
+        // Speed/volume popups: desktop hover menus were clipped by
+        // overflow:hidden ancestors and opened offscreen; anchor them
+        // above the control bar, inside the screen, touch-sized.
+        'body:has(.swiper-feed) .control-wrapper{overflow:visible!important}',
+        'body:has(.swiper-feed) .control-wrapper [class*="menu"],body:has(.swiper-feed) .control-wrapper [class*="popup"],body:has(.swiper-feed) .control-wrapper [class*="popover"],body:has(.swiper-feed) .control-wrapper [class*="dropdown"],body:has(.swiper-feed) .control-wrapper [class*="speed"],body:has(.swiper-feed) .control-wrapper [class*="rate"]{bottom:54px!important;top:auto!important;right:8px!important;left:auto!important;z-index:60!important;max-width:92vw!important}',
+        'body:has(.swiper-feed) .control-wrapper button,body:has(.swiper-feed) .control-wrapper [class*="btn"]{min-width:40px!important;min-height:40px!important}',
+        // Progress bar: taller touch target for dragging
+        'body:has(.swiper-feed) .control-wrapper [class*="progress"]{min-height:18px!important;touch-action:none!important}',
+        // Caption clamp with tap-to-expand (ks-expanded toggled in JS)
+        'body:has(.swiper-feed) .caption:not(.ks-expanded){display:-webkit-box!important;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden!important}',
+        // Landscape: show whole frame instead of cropping
+        '@media (orientation:landscape){body:has(.swiper-feed) .VideoPlayer video{object-fit:contain!important}}',
+        // Non-feed pages (search/profile/live): stop horizontal overflow
+        'html,body{overflow-x:hidden!important}',
+        'body:not(:has(.swiper-feed)) main,body:not(:has(.swiper-feed)) .wb-right,body:not(:has(.swiper-feed)) .wb-container{min-width:0!important;width:auto!important;max-width:100vw!important}',
+        'body:not(:has(.swiper-feed)) img,body:not(:has(.swiper-feed)) video{max-width:100%!important}',
+        // Login modal must fit the phone width on every page
+        '[class*="login-modal"],[class*="LoginModal"]{max-width:94vw!important}'
       ].join('\\n');
       function inject() {
         if (document.getElementById('ks-layout')) return;
@@ -207,6 +271,171 @@ struct WebView: UIViewRepresentable {
         if (btn) { btn.click(); return true; }
         return false;
       };
+    })();
+    """
+
+    // Sound on by default + persistent playback rate + comment-sheet
+    // gestures. The page starts videos muted for autoplay; unmute each
+    // new video once (not fighting a later manual mute), and unmute
+    // again on first touch in case autoplay policy held it back.
+    // Rate is kept in localStorage and re-applied to every new video,
+    // so shell-menu speed works even if the page's own menu misbehaves.
+    static let playerScript = """
+    (function() {
+      var seen = new WeakSet();
+      function rate() {
+        var r = parseFloat(localStorage.getItem('ksRate') || '1');
+        return isNaN(r) ? 1 : r;
+      }
+      function soundOn() {
+        return localStorage.getItem('ksSound') !== '0';
+      }
+      function apply(v, force) {
+        try {
+          v.playbackRate = rate();
+          if (soundOn() && (force || !seen.has(v))) {
+            v.muted = false;
+            if (v.volume === 0) v.volume = 1;
+          }
+        } catch (e) {}
+        seen.add(v);
+      }
+      function scan(force) {
+        document.querySelectorAll('video').forEach(function(v) {
+          apply(v, force);
+          if (!v.dataset.ksHooked) {
+            v.dataset.ksHooked = '1';
+            v.addEventListener('play', function() { apply(v, false); });
+            v.addEventListener('loadeddata', function() {
+              apply(v, false);
+            });
+          }
+        });
+      }
+      window.ksSetRate = function(r) {
+        localStorage.setItem('ksRate', String(r));
+        scan(false);
+        return r;
+      };
+      window.ksSetSound = function(on) {
+        localStorage.setItem('ksSound', on ? '1' : '0');
+        document.querySelectorAll('video').forEach(function(v) {
+          v.muted = !on;
+          if (on && v.volume === 0) v.volume = 1;
+        });
+        return on;
+      };
+      scan(false);
+      setInterval(function() { scan(false); }, 900);
+      // First touch: defeat autoplay mute + dismiss page unmute prompt
+      var touched = false;
+      document.addEventListener('touchend', function() {
+        if (touched) return;
+        touched = true;
+        scan(true);
+        document.querySelectorAll('div,span,button').forEach(function(el) {
+          var t = (el.innerText || '').trim();
+          if ((t === '取消静音' || t === '点击取消静音') &&
+              el.children.length === 0) el.click();
+        });
+      }, { passive: true });
+      // Background playback: page pauses on hide; resume the video
+      // that was playing (audio session + background mode in shell).
+      var wasPlaying = null;
+      document.addEventListener('visibilitychange', function() {
+        if (document.hidden) {
+          wasPlaying = null;
+          document.querySelectorAll('video').forEach(function(v) {
+            if (!v.paused) wasPlaying = v;
+          });
+          if (wasPlaying) {
+            setTimeout(function() {
+              if (wasPlaying && wasPlaying.paused) {
+                wasPlaying.play().catch(function() {});
+              }
+            }, 300);
+          }
+        }
+      });
+      // Comment sheet: keep touch scrolling inside the sheet (stop the
+      // feed swiper from stealing it), drag handle + swipe-down close.
+      function closeSheet() {
+        var btn = document.querySelector(
+          '.video-sidebar-layout .sidebar .expand-btn');
+        if (btn) btn.click();
+      }
+      function ensureHandle() {
+        var side = document.querySelector(
+          '.video-sidebar-layout .sidebar.isExpand');
+        if (!side || side.querySelector('#ks-sheet-handle')) return;
+        var h = document.createElement('div');
+        h.id = 'ks-sheet-handle';
+        h.innerHTML = '<i></i>';
+        side.appendChild(h);
+        var startY = null;
+        h.addEventListener('touchstart', function(e) {
+          startY = e.touches[0].clientY;
+        }, { passive: true });
+        h.addEventListener('touchmove', function(e) {
+          if (startY !== null &&
+              e.touches[0].clientY - startY > 56) {
+            startY = null;
+            closeSheet();
+          }
+        }, { passive: true });
+        h.addEventListener('click', closeSheet);
+      }
+      document.addEventListener('touchmove', function(e) {
+        if (e.target.closest &&
+            e.target.closest('.video-sidebar-layout .sidebar')) {
+          e.stopPropagation();
+        }
+      }, { passive: true });
+      new MutationObserver(ensureHandle).observe(
+        document.documentElement, { childList: true, subtree: true,
+                                    attributes: true,
+                                    attributeFilter: ['class'] });
+      // Caption tap to expand/collapse
+      document.addEventListener('click', function(e) {
+        var cap = e.target.closest && e.target.closest('.caption');
+        if (cap && !e.target.closest('a')) {
+          cap.classList.toggle('ks-expanded');
+        }
+      });
+      // Double-tap video to like (page has no such gesture on desktop)
+      var lastTap = 0, lastX = 0, lastY = 0;
+      document.addEventListener('touchend', function(e) {
+        if (!e.target.closest || !e.target.closest('.swiper-feed')) return;
+        if (e.target.closest('.video-interact-panel') ||
+            e.target.closest('.control-wrapper') ||
+            e.target.closest('.caption') ||
+            e.target.closest('.sidebar')) return;
+        var t = e.changedTouches[0];
+        var now = Date.now();
+        if (now - lastTap < 320 &&
+            Math.abs(t.clientX - lastX) < 48 &&
+            Math.abs(t.clientY - lastY) < 48) {
+          lastTap = 0;
+          var panel = document.querySelector('.video-interact-panel');
+          var like = panel && (panel.querySelector('[class*="like"]') ||
+                               panel.querySelector('[class*="Like"]'));
+          if (like) like.click();
+          var heart = document.createElement('div');
+          heart.textContent = '♥';
+          heart.style.cssText = 'position:fixed;z-index:99;color:#ff4d6d;' +
+            'font-size:84px;pointer-events:none;transform:translate(-50%,-50%);' +
+            'left:' + t.clientX + 'px;top:' + t.clientY + 'px;' +
+            'text-shadow:0 2px 14px rgba(0,0,0,.45);transition:all .55s ease';
+          document.body.appendChild(heart);
+          requestAnimationFrame(function() {
+            heart.style.opacity = '0';
+            heart.style.transform = 'translate(-50%,-90%) scale(1.35)';
+          });
+          setTimeout(function() { heart.remove(); }, 600);
+        } else {
+          lastTap = now; lastX = t.clientX; lastY = t.clientY;
+        }
+      }, { passive: true });
     })();
     """
 
