@@ -73,10 +73,12 @@ final class WebViewModel: NSObject, ObservableObject {
             soundOn = sound
             UserDefaults.standard.set(sound, forKey: "soundOn")
         }
+        let swipe = d["swipe"] as? String ?? "none"
+        let swipes = (d["swipes"] as? NSNumber)?.intValue ?? 0
         diagText = String(
-            format: "实际倍速 %gx（设定 %gx）· %@ · %@",
+            format: "实际倍速 %gx（设定 %gx）· %@ · %@ · 滑动切换 %@×%d",
             rate, desired, muted ? "静音中" : "有声",
-            paused ? "暂停" : "播放中")
+            paused ? "暂停" : "播放中", swipe, swipes)
     }
 
     weak var webView: WKWebView?
@@ -229,6 +231,16 @@ struct WebView: UIViewRepresentable {
         'body.ks-feed .wb-content{border-radius:0!important;height:100dvh!important;overflow:hidden!important}',
         'body.ks-feed .swiper-feed{width:100vw!important;height:100dvh!important}',
         'body.ks-feed .swiper-slide{width:100vw!important;height:100dvh!important}',
+        // Swipe switching (v1.0.6): the desktop swiper is built for
+        // mouse wheel / keyboard / arrows; touch drags either fall
+        // under its threshold or get eaten as page scroll, so several
+        // swipes were needed per video. touch-action:none hands every
+        // touchmove to JS (our own swipe handler in playerScript)
+        // instead of the browser's scroll/zoom handling, and
+        // overscroll-behavior stops bounce chaining. Controls, rail,
+        // caption and comment sheet keep their own touch handling --
+        // they are separate elements above the video surface.
+        'body.ks-feed .swiper-feed,body.ks-feed .swiper-wrapper,body.ks-feed .swiper-slide,body.ks-feed .video-container,body.ks-feed .VideoPlayer,body.ks-feed .VideoPlayer video{touch-action:none!important;overscroll-behavior:none!important}',
         'body.ks-feed .video-container,body.ks-feed .VideoPlayer{width:100vw!important;height:100dvh!important;min-width:0!important;background:#000!important}',
         'body.ks-feed .VideoPlayer video{width:100%!important;height:100%!important;object-fit:cover!important}',
         // Right action rail: avatar/like/comment/collect/share, bottom-right
@@ -394,7 +406,10 @@ struct WebView: UIViewRepresentable {
           paused: v ? !!v.paused : true,
           desiredRate: desiredRate,
           soundOn: soundOn,
-          videos: videos().length
+          videos: videos().length,
+          swipe: (typeof swipeMethod !== 'undefined' && swipeMethod) ||
+            'none',
+          swipes: (typeof swipeCount !== 'undefined' && swipeCount) || 0
         };
         var key = JSON.stringify(d);
         if (key !== lastDiag) {
@@ -645,6 +660,146 @@ struct WebView: UIViewRepresentable {
           lastTap = now; lastX = t.clientX; lastY = t.clientY;
         }
       }, { passive: true });
+
+      // Swipe switching (v1.0.6): desktop swiper expects wheel /
+      // keyboard / arrow clicks; touch swipes mostly fell under its
+      // threshold, so several swipes were needed per video. Own
+      // gesture: vertical drag >= 50px (or a fast flick >= 24px)
+      // fires exactly one slide change, immediately on touchmove --
+      // not waiting for touchend. Trigger order: swiper instance
+      // slideNext/slidePrev, then the page's prev/next arrow click,
+      // then ArrowDown/ArrowUp keys, then a wheel event.
+      var swipeMethod = 'none', swipeCount = 0;
+      var sw = null;             // active gesture state
+      var lastSwitchAt = 0;
+      var suppressClickUntil = 0;
+      function switchVideo(dir) {  // dir: +1 next, -1 prev
+        var now = Date.now();
+        if (now - lastSwitchAt < 380) return false;
+        lastSwitchAt = now;
+        var feed = document.querySelector('.swiper-feed');
+        var inst = feed && (feed.swiper || feed.__swiper__);
+        try {
+          if (inst && dir > 0 && inst.slideNext) {
+            inst.slideNext(300); swipeMethod = 'swiper';
+          } else if (inst && dir < 0 && inst.slidePrev) {
+            inst.slidePrev(300); swipeMethod = 'swiper';
+          } else {
+            var btn = document.querySelector(
+              dir > 0 ? '.next-btn' : '.prev-btn');
+            if (btn) { btn.click(); swipeMethod = 'arrow-btn'; }
+            else {
+              var key = dir > 0 ? 'ArrowDown' : 'ArrowUp';
+              ['keydown', 'keyup'].forEach(function(type) {
+                document.dispatchEvent(new KeyboardEvent(type, {
+                  key: key, code: key, bubbles: true, cancelable: true
+                }));
+              });
+              swipeMethod = 'keyboard';
+              if (feed) {
+                feed.dispatchEvent(new WheelEvent('wheel', {
+                  deltaY: dir * 240, bubbles: true, cancelable: true
+                }));
+              }
+            }
+          }
+        } catch (e) { swipeMethod = 'error'; }
+        swipeCount++;
+        suppressClickUntil = now + 450;
+        postDiag();
+        return true;
+      }
+      function swipeExcluded(target) {
+        if (!target.closest) return true;
+        if (document.body.classList.contains('ks-comments-open')) {
+          return true;
+        }
+        return !!target.closest(
+          '.sidebar, .control-wrapper, .video-interact-panel, ' +
+          '.caption, .prev-btn, .next-btn, a, button, input, ' +
+          'textarea, select, [class*="login"], [class*="Login"]');
+      }
+      document.addEventListener('touchstart', function(e) {
+        if (e.touches.length !== 1 || sw) { sw = null; return; }
+        if (!e.target.closest ||
+            !e.target.closest('.swiper-feed')) return;
+        if (swipeExcluded(e.target)) return;
+        var t = e.touches[0];
+        sw = { x: t.clientX, y: t.clientY, t: Date.now(),
+               fired: false, vertical: false };
+      }, { passive: true, capture: true });
+      document.addEventListener('touchmove', function(e) {
+        if (!sw || e.touches.length !== 1) return;
+        var t = e.touches[0];
+        var dx = t.clientX - sw.x, dy = t.clientY - sw.y;
+        if (!sw.vertical) {
+          if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy)) {
+            sw = null; return;   // horizontal: leave to edge gestures
+          }
+          if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+            sw.vertical = true;
+          } else return;
+        }
+        // Vertical swipe is ours: keep the page swiper / browser
+        // scroll from also consuming it (double switch / eaten swipe).
+        e.preventDefault();
+        e.stopPropagation();
+        // Follow-the-finger feedback until the switch fires.
+        var feed = document.querySelector('.swiper-feed');
+        if (!sw.fired && Math.abs(dy) >= 50) {
+          sw.fired = true;
+          if (feed) {
+            feed.style.transition = 'transform .18s ease';
+            feed.style.transform = '';
+          }
+          switchVideo(dy < 0 ? 1 : -1);
+        } else if (!sw.fired && feed) {
+          feed.style.transition = 'none';
+          feed.style.transform =
+            'translateY(' + Math.round(dy * 0.45) + 'px)';
+        }
+      }, { passive: false, capture: true });
+      function endSwipe(e) {
+        if (!sw) return;
+        var feed = document.querySelector('.swiper-feed');
+        if (feed && feed.style.transform) {
+          feed.style.transition = 'transform .18s ease';
+          feed.style.transform = '';
+        }
+        if (!sw.fired && e.changedTouches && e.changedTouches[0]) {
+          var t = e.changedTouches[0];
+          var dy = t.clientY - sw.y;
+          var dt = Date.now() - sw.t;
+          // Fast flick: short distance, quick release still switches.
+          if (Math.abs(dy) >= 24 && dt < 280 &&
+              Math.abs(dy) > Math.abs(t.clientX - sw.x) * 1.3) {
+            switchVideo(dy < 0 ? 1 : -1);
+          }
+        }
+        if (sw.fired || sw.vertical) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+        sw = null;
+      }
+      document.addEventListener('touchend', endSwipe,
+        { passive: false, capture: true });
+      document.addEventListener('touchcancel', function() {
+        var feed = document.querySelector('.swiper-feed');
+        if (feed) { feed.style.transform = ''; }
+        sw = null;
+      }, { passive: true, capture: true });
+      // A swipe must not end as a tap (pause toggle / like).
+      document.addEventListener('click', function(e) {
+        if (Date.now() < suppressClickUntil &&
+            e.target.closest && e.target.closest('.swiper-feed')) {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }, { capture: true });
+      window.ksSwipeInfo = function() {
+        return { method: swipeMethod, count: swipeCount };
+      };
     })();
     """
 
