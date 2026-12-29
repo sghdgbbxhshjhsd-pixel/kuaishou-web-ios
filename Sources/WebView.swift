@@ -1,0 +1,332 @@
+import SwiftUI
+import WebKit
+import UIKit
+
+final class WebViewModel: NSObject, ObservableObject {
+    let homeURL = URL(string: "https://www.kuaishou.com/new-reco")!
+    static let mobileUA =
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) " +
+        "AppleWebKit/605.1.15 (KHTML, like Gecko) " +
+        "Version/18.0 Mobile/15E148 Safari/604.1"
+    static let desktopUA =
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) " +
+        "AppleWebKit/605.1.15 (KHTML, like Gecko) " +
+        "Version/18.0 Safari/605.1.15"
+
+    @Published var showMenu = false
+    @Published var showSplash = true
+    @Published var progress: Double = 0
+    @Published var isLoading = false
+    @Published var backdropColor: Color = .black
+    @Published var backdropIsDark = true
+    @Published var desktopMode: Bool =
+        UserDefaults.standard.bool(forKey: "desktopMode") {
+        didSet { UserDefaults.standard.set(desktopMode, forKey: "desktopMode") }
+    }
+
+    weak var webView: WKWebView?
+    private var splashTimeout: DispatchWorkItem?
+
+    func loadHome() {
+        showSplashScreen()
+        webView?.load(URLRequest(url: homeURL))
+    }
+    func reload() {
+        showSplashScreen()
+        webView?.reload()
+    }
+    func toggleUA() {
+        desktopMode.toggle()
+        webView?.customUserAgent = desktopMode ? Self.desktopUA : Self.mobileUA
+        reload()
+    }
+    func openInSafari() {
+        UIApplication.shared.open(webView?.url ?? homeURL)
+    }
+    func clearCache() {
+        let types: Set<String> = [
+            WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache,
+            WKWebsiteDataTypeOfflineWebApplicationCache,
+            WKWebsiteDataTypeFetchCache,
+            WKWebsiteDataTypeServiceWorkerRegistrations
+        ]
+        WKWebsiteDataStore.default().removeData(
+            ofTypes: types, modifiedSince: .distantPast
+        ) { [weak self] in DispatchQueue.main.async { self?.reload() } }
+    }
+    func goBackOrHome() {
+        guard let webView else { return }
+        if webView.canGoBack { webView.goBack() } else { loadHome() }
+    }
+    func showSplashScreen() {
+        showSplash = true
+        splashTimeout?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.showSplash = false }
+        splashTimeout = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
+    }
+    func hideSplash() {
+        splashTimeout?.cancel()
+        showSplash = false
+    }
+    func applyBackdrop(rgb: [Double]) {
+        guard rgb.count >= 3 else { return }
+        let r = rgb[0] / 255, g = rgb[1] / 255, b = rgb[2] / 255
+        backdropColor = Color(red: r, green: g, blue: b)
+        backdropIsDark = (0.299 * r + 0.587 * g + 0.114 * b) < 0.55
+    }
+}
+
+struct WebView: UIViewRepresentable {
+    let model: WebViewModel
+    func makeCoordinator() -> Coordinator { Coordinator(model: model) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = []
+        config.preferences.isElementFullscreenEnabled = true
+
+        let scripts: [(String, WKUserScriptInjectionTime)] = [
+            (Self.optimizeScript, .atDocumentEnd),
+            (Self.bgScript, .atDocumentEnd),
+            (Self.readyScript, .atDocumentEnd)
+        ]
+        for (src, time) in scripts {
+            config.userContentController.addUserScript(WKUserScript(
+                source: src, injectionTime: time, forMainFrameOnly: true))
+        }
+        config.userContentController.add(context.coordinator, name: "bgcolor")
+        config.userContentController.add(context.coordinator, name: "ready")
+
+        let webView = WKWebView(frame: .zero, configuration: config)
+        webView.navigationDelegate = context.coordinator
+        webView.uiDelegate = context.coordinator
+        webView.customUserAgent = model.desktopMode
+            ? WebViewModel.desktopUA : WebViewModel.mobileUA
+        webView.allowsBackForwardNavigationGestures = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.isOpaque = false
+        webView.backgroundColor = .black
+        model.webView = webView
+        context.coordinator.observe(webView)
+        context.coordinator.installEdgeGestures(on: webView)
+        model.showSplashScreen()
+        webView.load(URLRequest(url: model.homeURL))
+        return webView
+    }
+
+    func updateUIView(_ uiView: WKWebView, context: Context) {}
+
+    // Narrow filtering: only download-app banners/prompts, never content.
+    static let optimizeScript = """
+    (function() {
+      function viewport() {
+        var m = document.querySelector('meta[name="viewport"]');
+        if (!m) {
+          m = document.createElement('meta');
+          m.name = 'viewport';
+          document.head && document.head.appendChild(m);
+        }
+        if (m && m.content.indexOf('viewport-fit') < 0) {
+          m.content = (m.content || 'width=device-width, initial-scale=1')
+            + ', viewport-fit=cover';
+        }
+      }
+      var phrases = ['下载快手', '打开快手App', '打开快手APP', '立即下载',
+                     '下载APP', '下载App', '去App内', '在App内打开'];
+      function clean() {
+        viewport();
+        var nodes = document.querySelectorAll(
+          '[class*="download"], [class*="Download"], [class*="app-banner"],' +
+          '[class*="AppBanner"], [class*="open-app"], [class*="OpenApp"]');
+        nodes.forEach(function(el) {
+          var t = (el.innerText || '');
+          var hit = phrases.some(function(p) { return t.indexOf(p) >= 0; });
+          var rect = el.getBoundingClientRect();
+          if (hit && rect.height > 0 && rect.height < 160) {
+            el.style.setProperty('display', 'none', 'important');
+          }
+        });
+        document.querySelectorAll('a, button, div, span').forEach(function(el) {
+          if (el.children.length > 2) return;
+          var t = (el.innerText || '').trim();
+          if (phrases.indexOf(t) >= 0) {
+            var bar = el;
+            for (var i = 0; i < 4 && bar.parentElement; i++) {
+              var r = bar.getBoundingClientRect();
+              if (r.height > 0 && r.height < 120 &&
+                  r.width > window.innerWidth * 0.6) {
+                bar.style.setProperty('display', 'none', 'important');
+                break;
+              }
+              bar = bar.parentElement;
+            }
+          }
+        });
+        document.querySelectorAll('video').forEach(function(v) {
+          v.setAttribute('playsinline', '');
+          v.setAttribute('webkit-playsinline', '');
+        });
+      }
+      clean();
+      var pending = false;
+      new MutationObserver(function() {
+        if (pending) return;
+        pending = true;
+        setTimeout(function() { pending = false; clean(); }, 600);
+      }).observe(document.documentElement,
+                 { childList: true, subtree: true });
+    })();
+    """
+
+    static let bgScript = """
+    (function() {
+      function sample() {
+        try {
+          var el = document.elementFromPoint(window.innerWidth / 2, 8);
+          var node = el;
+          while (node) {
+            var bg = getComputedStyle(node).backgroundColor;
+            var m = bg && bg.match(/rgba?\\((\\d+),\\s*(\\d+),\\s*(\\d+)(?:,\\s*([\\d.]+))?\\)/);
+            if (m && (m[4] === undefined || parseFloat(m[4]) > 0.5)) {
+              window.webkit.messageHandlers.bgcolor.postMessage(
+                [parseInt(m[1]), parseInt(m[2]), parseInt(m[3])]);
+              return;
+            }
+            node = node.parentElement;
+          }
+        } catch (e) {}
+      }
+      sample();
+      setInterval(sample, 1500);
+    })();
+    """
+
+    static let readyScript = """
+    (function() {
+      var sent = false;
+      function check() {
+        if (sent) return;
+        var hasVideo = !!document.querySelector('video');
+        var text = (document.body && document.body.innerText) || '';
+        if (hasVideo || text.trim().length > 40) {
+          sent = true;
+          window.webkit.messageHandlers.ready.postMessage(true);
+        }
+      }
+      check();
+      var iv = setInterval(function() {
+        check();
+        if (sent) clearInterval(iv);
+      }, 150);
+      setTimeout(function() { clearInterval(iv); }, 10000);
+    })();
+    """
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate,
+                             WKScriptMessageHandler {
+        let model: WebViewModel
+        private var progressObservation: NSKeyValueObservation?
+        private var loadingObservation: NSKeyValueObservation?
+        init(model: WebViewModel) { self.model = model }
+
+        func observe(_ webView: WKWebView) {
+            progressObservation = webView.observe(
+                \.estimatedProgress, options: [.new]
+            ) { [weak self] view, _ in
+                DispatchQueue.main.async {
+                    self?.model.progress = view.estimatedProgress
+                }
+            }
+            loadingObservation = webView.observe(
+                \.isLoading, options: [.new]
+            ) { [weak self] view, _ in
+                DispatchQueue.main.async {
+                    self?.model.isLoading = view.isLoading
+                }
+            }
+        }
+
+        func installEdgeGestures(on webView: WKWebView) {
+            let left = UIScreenEdgePanGestureRecognizer(
+                target: self, action: #selector(handleLeftEdge(_:)))
+            left.edges = .left
+            webView.addGestureRecognizer(left)
+            let right = UIScreenEdgePanGestureRecognizer(
+                target: self, action: #selector(handleRightEdge(_:)))
+            right.edges = .right
+            webView.addGestureRecognizer(right)
+        }
+        @objc func handleLeftEdge(_ g: UIScreenEdgePanGestureRecognizer) {
+            if g.state == .ended, g.translation(in: g.view).x > 60 {
+                model.goBackOrHome()
+            }
+        }
+        @objc func handleRightEdge(_ g: UIScreenEdgePanGestureRecognizer) {
+            if g.state == .ended, g.translation(in: g.view).x < -60 {
+                model.goBackOrHome()
+            }
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            createWebViewWith configuration: WKWebViewConfiguration,
+            for navigationAction: WKNavigationAction,
+            windowFeatures: WKWindowFeatures
+        ) -> WKWebView? {
+            if let url = navigationAction.request.url {
+                webView.load(URLRequest(url: url))
+            }
+            return nil
+        }
+
+        func webView(
+            _ webView: WKWebView,
+            decidePolicyFor navigationAction: WKNavigationAction,
+            decisionHandler: @escaping (WKNavigationActionPolicy) -> Void
+        ) {
+            guard let url = navigationAction.request.url,
+                  let scheme = url.scheme?.lowercased() else {
+                decisionHandler(.allow); return
+            }
+            if !["http", "https", "about", "blob", "data"].contains(scheme) {
+                UIApplication.shared.open(url)
+                decisionHandler(.cancel)
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView,
+                     didFinish navigation: WKNavigation!) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                self.model.hideSplash()
+            }
+        }
+        func webView(_ webView: WKWebView,
+                     didFailProvisionalNavigation navigation: WKNavigation!,
+                     withError error: Error) {
+            model.hideSplash()
+        }
+
+        func userContentController(
+            _ userContentController: WKUserContentController,
+            didReceive message: WKScriptMessage
+        ) {
+            switch message.name {
+            case "bgcolor":
+                if let rgb = message.body as? [Double] {
+                    model.applyBackdrop(rgb: rgb)
+                } else if let rgb = message.body as? [Int] {
+                    model.applyBackdrop(rgb: rgb.map(Double.init))
+                }
+            case "ready":
+                model.hideSplash()
+            default:
+                break
+            }
+        }
+    }
+}
