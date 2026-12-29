@@ -19,12 +19,17 @@ final class WebViewModel: NSObject, ObservableObject {
     @Published var isLoading = false
     @Published var backdropColor: Color = .black
     @Published var backdropIsDark = true
+    // Default desktop UA: mobile UA gets redirected to the app-download
+    // landing page with no feed. Stored choice wins after first toggle.
     @Published var desktopMode: Bool =
-        UserDefaults.standard.bool(forKey: "desktopMode") {
+        UserDefaults.standard.object(forKey: "desktopMode") == nil
+        ? true
+        : UserDefaults.standard.bool(forKey: "desktopMode") {
         didSet { UserDefaults.standard.set(desktopMode, forKey: "desktopMode") }
     }
 
     weak var webView: WKWebView?
+    var redirectGuardCount = 0
     private var splashTimeout: DispatchWorkItem?
 
     func loadHome() {
@@ -129,7 +134,13 @@ struct WebView: UIViewRepresentable {
           m.name = 'viewport';
           document.head && document.head.appendChild(m);
         }
-        if (m && m.content.indexOf('viewport-fit') < 0) {
+        if (!m) return;
+        if (navigator.userAgent.indexOf('Macintosh') >= 0) {
+          // Desktop page on a phone: render at desktop width and let
+          // WKWebView scale it to fit; pinch-zoom stays available.
+          var want = 'width=1280, viewport-fit=cover, user-scalable=yes';
+          if (m.content !== want) m.content = want;
+        } else if (m.content.indexOf('viewport-fit') < 0) {
           m.content = (m.content || 'width=device-width, initial-scale=1')
             + ', viewport-fit=cover';
         }
@@ -143,9 +154,11 @@ struct WebView: UIViewRepresentable {
           '[class*="AppBanner"], [class*="open-app"], [class*="OpenApp"]');
         nodes.forEach(function(el) {
           var t = (el.innerText || '');
-          var hit = phrases.some(function(p) { return t.indexOf(p) >= 0; });
+          var hit = phrases.some(function(p) { return t.indexOf(p) >= 0; })
+            || t.indexOf('扫码下载') >= 0;
           var rect = el.getBoundingClientRect();
-          if (hit && rect.height > 0 && rect.height < 160) {
+          if (hit && rect.height > 0 && rect.height < 420 &&
+              !el.querySelector('video')) {
             el.style.setProperty('display', 'none', 'important');
           }
         });
@@ -295,6 +308,24 @@ struct WebView: UIViewRepresentable {
                 UIApplication.shared.open(url)
                 decisionHandler(.cancel)
                 return
+            }
+            // Download-landing guard: main-frame navigation to the site
+            // root or a download page means we got bounced off the feed;
+            // force back to new-reco with desktop UA, at most twice.
+            if navigationAction.targetFrame?.isMainFrame == true,
+               let host = url.host, host.hasSuffix("kuaishou.com"),
+               url.path == "/" || url.path.isEmpty
+                || url.path.lowercased().contains("download") {
+                if model.redirectGuardCount < 2 {
+                    model.redirectGuardCount += 1
+                    decisionHandler(.cancel)
+                    webView.customUserAgent = WebViewModel.desktopUA
+                    webView.load(URLRequest(url: model.homeURL))
+                    return
+                }
+            }
+            if url.path.contains("new-reco") {
+                model.redirectGuardCount = 0
             }
             decisionHandler(.allow)
         }
