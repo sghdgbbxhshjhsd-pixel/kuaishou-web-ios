@@ -112,6 +112,15 @@ struct ContentView: View {
                               ? "speaker.wave.2" : "speaker.slash")
                     }
                 }
+                Section("诊断") {
+                    HStack {
+                        Label(model.diagText, systemImage: "stethoscope")
+                            .font(.footnote)
+                        Spacer()
+                        Button("刷新") { model.refreshDiag() }
+                            .font(.footnote)
+                    }
+                }
                 Section("显示") {
                     Button {
                         model.showMenu = false
@@ -135,12 +144,13 @@ struct ContentView: View {
                     HStack {
                         Label("关于", systemImage: "info.circle")
                         Spacer()
-                        Text("快手网页版套壳 v1.0.4")
+                        Text("快手网页版套壳 v1.0.5")
                             .foregroundColor(.secondary)
                     }
                 }
             }
             .navigationTitle("快手网页版")
+            .onAppear { model.refreshDiag() }
             .navigationBarTitleDisplayMode(.inline)
         }
     }
