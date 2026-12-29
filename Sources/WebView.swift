@@ -191,11 +191,15 @@ struct WebView: UIViewRepresentable {
         'body:has(.swiper-feed) .workbench{height:100dvh!important;overflow:hidden!important;background:#000!important}',
         'body:has(.swiper-feed) main{min-width:0!important;min-height:0!important;height:100dvh!important;display:block!important}',
         'body:has(.swiper-feed) .wb-right{width:100vw!important;height:100dvh!important}',
-        'body:has(.swiper-feed) .wb-container{padding:0!important;height:100%!important}',
-        'body:has(.swiper-feed) .wb-content{border-radius:0!important;height:100%!important;overflow:hidden!important}',
-        'body:has(.swiper-feed) .swiper-feed{width:100vw!important;height:100%!important}',
-        'body:has(.swiper-feed) .swiper-slide{width:100vw!important;height:100%!important}',
-        'body:has(.swiper-feed) .video-container,body:has(.swiper-feed) .VideoPlayer{width:100vw!important;height:100%!important;min-width:0!important;background:#000!important}',
+        // Height chain MUST stay 100dvh (v1.0.2 proven). v1.0.3 changed
+        // these to 100% for the comment sheet, but .video-sidebar-layout
+        // has no definite height, so the percentage collapsed to 0 and
+        // the feed went black. Do not reintroduce percentage heights here.
+        'body:has(.swiper-feed) .wb-container{padding:0!important;height:100dvh!important}',
+        'body:has(.swiper-feed) .wb-content{border-radius:0!important;height:100dvh!important;overflow:hidden!important}',
+        'body:has(.swiper-feed) .swiper-feed{width:100vw!important;height:100dvh!important}',
+        'body:has(.swiper-feed) .swiper-slide{width:100vw!important;height:100dvh!important}',
+        'body:has(.swiper-feed) .video-container,body:has(.swiper-feed) .VideoPlayer{width:100vw!important;height:100dvh!important;min-width:0!important;background:#000!important}',
         'body:has(.swiper-feed) .VideoPlayer video{width:100%!important;height:100%!important;object-fit:cover!important}',
         // Right action rail: avatar/like/comment/collect/share, bottom-right
         'body:has(.swiper-feed) .video-interact-panel{position:absolute!important;right:6px!important;bottom:104px!important;left:auto!important;top:auto!important;z-index:30!important;font-size:13px!important;text-shadow:0 1px 4px rgba(0,0,0,.6)}',
@@ -205,13 +209,13 @@ struct WebView: UIViewRepresentable {
         'body:has(.swiper-feed) .control-wrapper{position:absolute!important;left:0!important;right:0!important;bottom:0!important;top:auto!important;z-index:31!important;font-size:12px!important;padding-bottom:env(safe-area-inset-bottom)!important}',
         // Prev/next arrows: bigger touch target, right edge
         'body:has(.swiper-feed) .prev-btn,body:has(.swiper-feed) .next-btn{width:40px!important;height:40px!important;z-index:30!important}',
-        // Comment panel as bottom sheet: video keeps playing in the
-        // top area, comments occupy the lower ~55% and scroll inside.
-        // The desktop layout is a flex row (main-area + 438px sidebar);
-        // switching to column makes the sidebar a bottom drawer.
-        'body:has(.swiper-feed) .video-sidebar-layout{--sidebar-width:100vw!important;flex-direction:column!important}',
-        'body:has(.swiper-feed) .video-sidebar-layout .main-area{flex:1 1 auto!important;min-height:0!important;width:100vw!important}',
-        'body:has(.swiper-feed) .video-sidebar-layout .sidebar{width:100vw!important;height:0!important;flex:0 0 auto!important;transition:height .3s ease!important;border-radius:16px 16px 0 0!important;overflow:hidden!important;touch-action:pan-y!important}',
+        // Comment panel as bottom sheet overlay: video keeps playing
+        // full-height behind it, top ~45% stays visible, comments
+        // occupy the lower ~55% and scroll inside. Fixed positioning
+        // only -- do NOT restructure the desktop flex row into a
+        // column (v1.0.3 did, and the feed height collapsed to black).
+        'body:has(.swiper-feed) .video-sidebar-layout{--sidebar-width:100vw!important}',
+        'body:has(.swiper-feed) .video-sidebar-layout .sidebar{position:fixed!important;left:0!important;right:0!important;bottom:0!important;top:auto!important;width:100vw!important;height:0!important;z-index:35!important;transition:height .3s ease!important;border-radius:16px 16px 0 0!important;overflow:hidden!important;touch-action:pan-y!important}',
         'body:has(.swiper-feed) .video-sidebar-layout .sidebar.isExpand{width:100vw!important;height:55dvh!important}',
         'body:has(.swiper-feed) .video-sidebar-layout .sidebar .content-hider{width:100vw!important;height:100%!important}',
         'body:has(.swiper-feed) .video-sidebar-layout .sidebar .content-hider .content{width:100vw!important;height:100%!important}',

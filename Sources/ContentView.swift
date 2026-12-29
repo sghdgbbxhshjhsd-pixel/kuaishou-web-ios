@@ -135,7 +135,7 @@ struct ContentView: View {
                     HStack {
                         Label("关于", systemImage: "info.circle")
                         Spacer()
-                        Text("快手网页版套壳 v1.0.3")
+                        Text("快手网页版套壳 v1.0.4")
                             .foregroundColor(.secondary)
                     }
                 }
