@@ -36,6 +36,24 @@ final class WebViewModel: NSObject, ObservableObject {
         showSplashScreen()
         webView?.load(URLRequest(url: homeURL))
     }
+    func navigate(to urlString: String) {
+        guard let url = URL(string: urlString) else { return }
+        showSplashScreen()
+        webView?.load(URLRequest(url: url))
+    }
+    // Login entry lives in the (now hidden) left sidebar; click it in-page
+    // so the official login modal opens. Fall back to home + retry once.
+    func openLogin() {
+        let js = "window.ksLogin ? ksLogin() : false"
+        webView?.evaluateJavaScript(js) { [weak self] result, _ in
+            if (result as? Bool) != true {
+                self?.loadHome()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                    self?.webView?.evaluateJavaScript(js)
+                }
+            }
+        }
+    }
     func reload() {
         showSplashScreen()
         webView?.reload()
@@ -94,6 +112,7 @@ struct WebView: UIViewRepresentable {
         config.preferences.isElementFullscreenEnabled = true
 
         let scripts: [(String, WKUserScriptInjectionTime)] = [
+            (Self.layoutScript, .atDocumentStart),
             (Self.optimizeScript, .atDocumentEnd),
             (Self.bgScript, .atDocumentEnd),
             (Self.readyScript, .atDocumentEnd)
@@ -124,6 +143,73 @@ struct WebView: UIViewRepresentable {
 
     func updateUIView(_ uiView: WKWebView, context: Context) {}
 
+    // Fullscreen layout restructure for feed pages (new-reco / myFollow),
+    // injected at document start so first layout is already fullscreen.
+    // Scoped with :has(.swiper-feed) so search/profile/live pages keep
+    // their own layout. Each rule is independent: hiding the top navbar
+    // and left sidebar only; the video, right action rail, author/title
+    // and bottom controls are kept and re-anchored, never hidden.
+    // Login modal is body-level and untouched; the hidden sidebar's
+    // login button stays in the DOM for ksLogin() to click.
+    static let layoutScript = """
+    (function() {
+      var css = [
+        'body:has(.swiper-feed) .navbar{display:none!important}',
+        'body:has(.swiper-feed) .wb-left{display:none!important}',
+        'body:has(.swiper-feed) .light-bg{display:none!important}',
+        'body:has(.swiper-feed){background:#000!important;overflow:hidden!important}',
+        'body:has(.swiper-feed) .workbench{height:100dvh!important;overflow:hidden!important;background:#000!important}',
+        'body:has(.swiper-feed) main{min-width:0!important;min-height:0!important;height:100dvh!important;display:block!important}',
+        'body:has(.swiper-feed) .wb-right{width:100vw!important;height:100dvh!important}',
+        'body:has(.swiper-feed) .wb-container{padding:0!important;height:100dvh!important}',
+        'body:has(.swiper-feed) .wb-content{border-radius:0!important;height:100dvh!important;overflow:hidden!important}',
+        'body:has(.swiper-feed) .swiper-feed{width:100vw!important;height:100dvh!important}',
+        'body:has(.swiper-feed) .swiper-slide{width:100vw!important;height:100dvh!important}',
+        'body:has(.swiper-feed) .video-container,body:has(.swiper-feed) .VideoPlayer{width:100vw!important;height:100dvh!important;min-width:0!important;background:#000!important}',
+        'body:has(.swiper-feed) .VideoPlayer video{width:100%!important;height:100%!important;object-fit:cover!important}',
+        // Right action rail: avatar/like/comment/collect/share, bottom-right
+        'body:has(.swiper-feed) .video-interact-panel{position:absolute!important;right:6px!important;bottom:104px!important;left:auto!important;top:auto!important;z-index:30!important;font-size:13px!important;text-shadow:0 1px 4px rgba(0,0,0,.6)}',
+        // Author + title, bottom-left above controls
+        'body:has(.swiper-feed) .caption{position:absolute!important;left:12px!important;right:84px!important;bottom:72px!important;top:auto!important;z-index:30!important;font-size:15px!important;line-height:1.45!important;text-shadow:0 1px 4px rgba(0,0,0,.6)}',
+        // Playback controls: shrunk, pinned to bottom incl. safe area
+        'body:has(.swiper-feed) .control-wrapper{position:absolute!important;left:0!important;right:0!important;bottom:0!important;top:auto!important;z-index:31!important;font-size:12px!important;padding-bottom:env(safe-area-inset-bottom)!important}',
+        // Prev/next arrows: bigger touch target, right edge
+        'body:has(.swiper-feed) .prev-btn,body:has(.swiper-feed) .next-btn{width:40px!important;height:40px!important;z-index:30!important}',
+        // Comment sidebar: full-width sheet instead of 438px desktop panel
+        'body:has(.swiper-feed) .video-sidebar-layout{--sidebar-width:100vw!important}',
+        'body:has(.swiper-feed) .video-sidebar-layout .sidebar.isExpand{width:100vw!important}',
+        // Login modal must fit the phone width
+        'body:has(.swiper-feed) [class*="login-modal"],body:has(.swiper-feed) [class*="LoginModal"]{max-width:100vw!important}'
+      ].join('\\n');
+      function inject() {
+        if (document.getElementById('ks-layout')) return;
+        var s = document.createElement('style');
+        s.id = 'ks-layout';
+        s.textContent = css;
+        (document.head || document.documentElement).appendChild(s);
+      }
+      inject();
+      new MutationObserver(inject).observe(document.documentElement,
+        { childList: true, subtree: false });
+      // Menu login entry: click the page's own login button (in the
+      // hidden sidebar, still in DOM) so the official modal opens.
+      window.ksLogin = function() {
+        var btn = document.querySelector('.sidebar-login-button');
+        if (!btn) {
+          var els = document.querySelectorAll('span,button,a,div');
+          for (var i = 0; i < els.length; i++) {
+            if (els[i].children.length === 0 &&
+                (els[i].innerText || '').trim() === '立即登录') {
+              btn = els[i]; break;
+            }
+          }
+        }
+        if (btn) { btn.click(); return true; }
+        return false;
+      };
+    })();
+    """
+
     // Narrow filtering: only download-app banners/prompts, never content.
     static let optimizeScript = """
     (function() {
@@ -135,15 +221,12 @@ struct WebView: UIViewRepresentable {
           document.head && document.head.appendChild(m);
         }
         if (!m) return;
-        if (navigator.userAgent.indexOf('Macintosh') >= 0) {
-          // Desktop page on a phone: render at desktop width and let
-          // WKWebView scale it to fit; pinch-zoom stays available.
-          var want = 'width=1280, viewport-fit=cover, user-scalable=yes';
-          if (m.content !== want) m.content = want;
-        } else if (m.content.indexOf('viewport-fit') < 0) {
-          m.content = (m.content || 'width=device-width, initial-scale=1')
-            + ', viewport-fit=cover';
-        }
+        // Device-width: layout CSS restructures the desktop feed to
+        // fullscreen at phone width, so text renders at real size
+        // instead of a shrunk 1280px desktop page.
+        var want = 'width=device-width, initial-scale=1, ' +
+                   'viewport-fit=cover, user-scalable=yes';
+        if (m.content !== want) m.content = want;
       }
       var phrases = ['下载快手', '打开快手App', '打开快手APP', '立即下载',
                      '下载APP', '下载App', '去App内', '在App内打开'];
@@ -313,7 +396,7 @@ struct WebView: UIViewRepresentable {
             // root or a download page means we got bounced off the feed;
             // force back to new-reco with desktop UA, at most twice.
             if navigationAction.targetFrame?.isMainFrame == true,
-               let host = url.host, host.hasSuffix("kuaishou.com"),
+               let host = url.host, host == "www.kuaishou.com",
                url.path == "/" || url.path.isEmpty
                 || url.path.lowercased().contains("download") {
                 if model.redirectGuardCount < 2 {

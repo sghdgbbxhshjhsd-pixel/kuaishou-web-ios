@@ -38,6 +38,35 @@ struct ContentView: View {
     private var menuSheet: some View {
         NavigationStack {
             List {
+                Section("导航") {
+                    Button {
+                        model.showMenu = false
+                        model.loadHome()
+                    } label: { Label("推荐", systemImage: "play.rectangle") }
+                    Button {
+                        model.showMenu = false
+                        model.navigate(
+                            to: "https://www.kuaishou.com/myFollow")
+                    } label: { Label("关注", systemImage: "person.2") }
+                    Button {
+                        model.showMenu = false
+                        model.navigate(to: "https://live.kuaishou.com/")
+                    } label: { Label("直播", systemImage: "dot.radiowaves.left.and.right") }
+                    Button {
+                        model.showMenu = false
+                        model.navigate(
+                            to: "https://www.kuaishou.com/search/video")
+                    } label: { Label("搜索", systemImage: "magnifyingglass") }
+                    Button {
+                        model.showMenu = false
+                        model.navigate(
+                            to: "https://www.kuaishou.com/profile")
+                    } label: { Label("我的", systemImage: "person.crop.circle") }
+                    Button {
+                        model.showMenu = false
+                        model.openLogin()
+                    } label: { Label("登录", systemImage: "key") }
+                }
                 Section("浏览") {
                     Button {
                         model.showMenu = false
@@ -79,7 +108,7 @@ struct ContentView: View {
                     HStack {
                         Label("关于", systemImage: "info.circle")
                         Spacer()
-                        Text("快手网页版套壳 v1.0.0")
+                        Text("快手网页版套壳 v1.0.2")
                             .foregroundColor(.secondary)
                     }
                 }
