@@ -95,10 +95,14 @@ final class WebViewModel: NSObject, ObservableObject {
         }
         let swipe = d["swipe"] as? String ?? "none"
         let swipes = (d["swipes"] as? NSNumber)?.intValue ?? 0
+        let comments = d["comments"] as? String ?? "closed"
+        let commentsSource = d["commentsSource"] as? String ?? "none"
         diagText = String(
-            format: "实际倍速 %gx（设定 %gx）· %@ · %@ · 滑动切换 %@×%d",
+            format: "实际倍速 %gx（设定 %gx）· %@ · %@ · 滑动切换 %@×%d"
+                + " · 评论%@（%@）",
             rate, desired, muted ? "静音中" : "有声",
-            paused ? "暂停" : "播放中", swipe, swipes)
+            paused ? "暂停" : "播放中", swipe, swipes,
+            comments == "open" ? "开" : "关", commentsSource)
     }
 
     weak var webView: WKWebView?
@@ -278,14 +282,18 @@ struct WebView: UIViewRepresentable {
         // column (v1.0.3 did, and the feed height collapsed to black).
         'body.ks-feed .video-sidebar-layout{--sidebar-width:100vw!important}',
         'body.ks-feed .video-sidebar-layout .sidebar{position:fixed!important;left:0!important;right:0!important;bottom:0!important;top:auto!important;width:100vw!important;height:0!important;z-index:35!important;transition:height .3s ease!important;border-radius:16px 16px 0 0!important;overflow:hidden!important;touch-action:pan-y!important}',
-        'body.ks-feed .video-sidebar-layout .sidebar.isExpand{width:100vw!important;height:55dvh!important}',
+        'body.ks-feed .video-sidebar-layout .sidebar.isExpand,body.ks-feed .video-sidebar-layout .sidebar.ks-sheet-open{width:100vw!important;height:55dvh!important;background:#16161a!important}',
+        // v1.0.8: shell owns the open state (ks-sheet-open). If the page
+        // hides sheet content with a transform/visibility until its own
+        // expand state, force it visible while our sheet is open.
+        'body.ks-feed .video-sidebar-layout .sidebar.ks-sheet-open .content-hider,body.ks-feed .video-sidebar-layout .sidebar.ks-sheet-open .content{transform:none!important;visibility:visible!important;opacity:1!important}',
         'body.ks-feed .video-sidebar-layout .sidebar .content-hider{width:100vw!important;height:100%!important}',
         'body.ks-feed .video-sidebar-layout .sidebar .content-hider .content{width:100vw!important;height:100%!important}',
         'body.ks-feed .comment-side .comment-list{overflow-y:auto!important;-webkit-overflow-scrolling:touch!important;overscroll-behavior:contain!important;padding-bottom:env(safe-area-inset-bottom)!important}',
         // Expand/close button would sit offscreen (left:-73px desktop);
         // pin it as a visible close chip at the sheet top-right.
         'body.ks-feed .video-sidebar-layout .sidebar .expand-btn{left:auto!important;right:10px!important;top:8px!important;z-index:40!important;transform:none!important}',
-        'body.ks-feed .video-sidebar-layout .sidebar:not(.isExpand) .expand-btn{display:none!important}',
+        'body.ks-feed .video-sidebar-layout .sidebar:not(.isExpand):not(.ks-sheet-open) .expand-btn{display:none!important}',
         // While comments are open, keep the sheet clean: hide caption,
         // action rail and controls (they return when the sheet closes)
         'body.ks-comments-open .caption,body.ks-comments-open .video-interact-panel,body.ks-comments-open .control-wrapper{display:none!important}',
@@ -339,7 +347,8 @@ struct WebView: UIViewRepresentable {
               { attributes: true, attributeFilter: ['class'] });
           }
         }
-        var open = !!(side && side.classList.contains('isExpand'));
+        var open = !!(side && (side.classList.contains('isExpand') ||
+          side.classList.contains('ks-sheet-open')));
         if (document.body.classList.contains('ks-comments-open') !== open) {
           document.body.classList.toggle('ks-comments-open', open);
         }
@@ -431,7 +440,11 @@ struct WebView: UIViewRepresentable {
             'none',
           swipes: (typeof swipeCount !== 'undefined' && swipeCount) || 0,
           swipeSensitivity: (typeof swipeSensitivity !== 'undefined' &&
-            swipeSensitivity) || 'sensitive'
+            swipeSensitivity) || 'sensitive',
+          comments: (typeof commentsDesired !== 'undefined' &&
+            commentsDesired) ? 'open' : 'closed',
+          commentsSource: (typeof commentsSource !== 'undefined' &&
+            commentsSource) || 'none'
         };
         var key = JSON.stringify(d);
         if (key !== lastDiag) {
@@ -520,6 +533,7 @@ struct WebView: UIViewRepresentable {
       }
       function patrol() {
         videos().forEach(function(v) { hook(v); enforce(v); });
+        if (typeof applySheet === 'function') applySheet();
         ensureHandle();
         postDiag();
       }
@@ -605,18 +619,82 @@ struct WebView: UIViewRepresentable {
         }
       });
 
-      // Comment sheet: keep touch scrolling inside the sheet (stop the
-      // feed swiper from stealing it), drag handle + swipe-down close.
-      // v1.0.5 perf: no whole-subtree MutationObserver; ensureHandle
-      // runs from the 400ms patrol and is a single querySelector.
-      function closeSheet() {
-        var btn = document.querySelector(
-          '.video-sidebar-layout .sidebar .expand-btn');
-        if (btn) btn.click();
+      // Comment sheet (v1.0.8 takeover): on device, tapping the
+      // comment icon opened-then-closed / never opened. The sheet
+      // height depended entirely on the page's own isExpand toggle,
+      // so any page-side toggle double-fire, class-name drift, or
+      // our gesture layers eating/replaying the tap left height:0.
+      // Now the shell owns the desired state: intercept the rail
+      // comment tap, flip commentsDesired, apply ks-sheet-open +
+      // isExpand ourselves, let the page load comments via its
+      // expand button once, and patrol-enforce the desired state
+      // so the page cannot close it under us. Close only via the
+      // handle, the page close chip, or tapping comment again.
+      var commentsDesired = false;
+      var commentsSource = 'none';
+      var commentsGuardUntil = 0;  // enforce-closed window after close
+      var commentsProgrammatic = false;  // our own expand-btn click
+      function sidebarEl() {
+        return document.querySelector(
+          '.video-sidebar-layout .sidebar');
       }
+      function pageSheetOpen() {
+        var side = sidebarEl();
+        return !!(side && side.classList.contains('isExpand'));
+      }
+      function applySheet() {
+        var side = sidebarEl();
+        if (!side) return;
+        if (commentsDesired) {
+          side.classList.add('ks-sheet-open');
+          side.classList.add('isExpand');
+          document.body.classList.add('ks-comments-open');
+        } else if (Date.now() < commentsGuardUntil) {
+          side.classList.remove('ks-sheet-open');
+          side.classList.remove('isExpand');
+          document.body.classList.remove('ks-comments-open');
+        }
+      }
+      function setComments(open, source) {
+        commentsDesired = !!open;
+        commentsSource = source || 'unknown';
+        var side = sidebarEl();
+        var btn = side && side.querySelector('.expand-btn');
+        if (open) {
+          // Let the page load/render comments through its own open
+          // path once; whatever toggle state that leaves behind,
+          // applySheet + patrol force the sheet open afterwards.
+          if (btn && !pageSheetOpen()) {
+            commentsProgrammatic = true;
+            try { btn.click(); } catch (e) {}
+            commentsProgrammatic = false;
+          }
+          commentsGuardUntil = 0;
+          applySheet();
+          setTimeout(applySheet, 120);
+          setTimeout(applySheet, 400);
+          ensureHandle();
+        } else {
+          if (btn && pageSheetOpen()) {
+            commentsProgrammatic = true;
+            try { btn.click(); } catch (e) {}
+            commentsProgrammatic = false;
+          }
+          commentsGuardUntil = Date.now() + 1500;
+          applySheet();
+          setTimeout(applySheet, 120);
+        }
+        postDiag();
+      }
+      window.ksToggleComments = function() {
+        setComments(!commentsDesired, 'shell');
+      };
+      function closeSheet() { setComments(false, 'handle'); }
       function ensureHandle() {
         var side = document.querySelector(
-          '.video-sidebar-layout .sidebar.isExpand');
+          '.video-sidebar-layout .sidebar.ks-sheet-open') ||
+          document.querySelector(
+            '.video-sidebar-layout .sidebar.isExpand');
         if (!side || side.querySelector('#ks-sheet-handle')) return;
         var h = document.createElement('div');
         h.id = 'ks-sheet-handle';
@@ -633,8 +711,43 @@ struct WebView: UIViewRepresentable {
             closeSheet();
           }
         }, { passive: true });
-        h.addEventListener('click', closeSheet);
+        h.addEventListener('click', function(e) {
+          e.stopPropagation();
+          closeSheet();
+        });
       }
+      // Rail comment tap: capture before the page, toggle ourselves,
+      // and stop the page from also toggling (double-fire = instant
+      // close). Matches comment-classed elements anywhere in the
+      // feed, not only inside .video-interact-panel, in case the
+      // rail markup differs per slide.
+      document.addEventListener('click', function(e) {
+        if (!e.target.closest) return;
+        if (e.target.closest('.sidebar')) {
+          // Page close chip inside the sheet: sync our state after
+          // the page handles it; patrol guard keeps it closed.
+          if (e.target.closest('.expand-btn') && commentsDesired &&
+              !commentsProgrammatic) {
+            commentsDesired = false;
+            commentsSource = 'expand-btn';
+            commentsGuardUntil = Date.now() + 1500;
+            setTimeout(applySheet, 60);
+            postDiag();
+          }
+          return;
+        }
+        var hit = e.target.closest(
+          '[class*="comment"],[class*="Comment"]');
+        if (!hit || !e.target.closest('.swiper-feed')) return;
+        if (e.target.closest('.caption,.control-wrapper')) return;
+        if (!e.target.closest('.video-interact-panel')) {
+          var r = hit.getBoundingClientRect();
+          if (r.width > 140 || r.height > 140) return;
+        }
+        e.preventDefault();
+        e.stopPropagation();
+        setComments(!commentsDesired, 'rail-tap');
+      }, { capture: true });
       document.addEventListener('touchmove', function(e) {
         if (e.target.closest &&
             e.target.closest('.video-sidebar-layout .sidebar')) {
@@ -760,7 +873,8 @@ struct WebView: UIViewRepresentable {
         return !!target.closest(
           '.sidebar, .control-wrapper, .video-interact-panel, ' +
           '.caption, .prev-btn, .next-btn, a, button, input, ' +
-          'textarea, select, [class*="login"], [class*="Login"]');
+          'textarea, select, [class*="login"], [class*="Login"], ' +
+          '[class*="comment"], [class*="Comment"]');
       }
       document.addEventListener('touchstart', function(e) {
         if (e.touches.length !== 1 || sw) { sw = null; return; }
@@ -840,7 +954,9 @@ struct WebView: UIViewRepresentable {
       // A swipe must not end as a tap (pause toggle / like).
       document.addEventListener('click', function(e) {
         if (Date.now() < suppressClickUntil &&
-            e.target.closest && e.target.closest('.swiper-feed')) {
+            e.target.closest && e.target.closest('.swiper-feed') &&
+            !e.target.closest('[class*="comment"],[class*="Comment"],' +
+              '.video-interact-panel,.control-wrapper,.sidebar')) {
           e.preventDefault();
           e.stopPropagation();
         }
