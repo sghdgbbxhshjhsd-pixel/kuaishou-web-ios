@@ -112,6 +112,26 @@ struct ContentView: View {
                               ? "speaker.wave.2" : "speaker.slash")
                     }
                 }
+                Section("滑动灵敏度") {
+                    ForEach([("sensitive", "灵敏（小幅滑动切换）"),
+                             ("standard", "标准"),
+                             ("dull", "迟钝（大幅滑动切换）")],
+                            id: \.0) { level, title in
+                        Button {
+                            model.setSwipeSensitivity(level)
+                        } label: {
+                            HStack {
+                                Label(title,
+                                      systemImage: "hand.draw")
+                                Spacer()
+                                if model.swipeSensitivity == level {
+                                    Image(systemName: "checkmark")
+                                        .foregroundColor(.orange)
+                                }
+                            }
+                        }
+                    }
+                }
                 Section("诊断") {
                     HStack {
                         Label(model.diagText, systemImage: "stethoscope")
@@ -144,7 +164,7 @@ struct ContentView: View {
                     HStack {
                         Label("关于", systemImage: "info.circle")
                         Spacer()
-                        Text("快手网页版套壳 v1.0.5")
+                        Text("快手网页版套壳 v1.0.7")
                             .foregroundColor(.secondary)
                     }
                 }

@@ -38,6 +38,12 @@ final class WebViewModel: NSObject, ObservableObject {
         UserDefaults.standard.object(forKey: "soundOn") == nil
         ? true
         : UserDefaults.standard.bool(forKey: "soundOn")
+    // Mirror of the page localStorage value (ksSwipeSensitivity);
+    // default sensitive per user feedback that v1.0.6 needed too
+    // large a swipe. Diag syncs it back if localStorage differs.
+    @Published var swipeSensitivity: String =
+        UserDefaults.standard.string(forKey: "swipeSensitivity")
+        ?? "sensitive"
 
     func setRate(_ r: Double) {
         playbackRate = r
@@ -53,6 +59,14 @@ final class WebViewModel: NSObject, ObservableObject {
         refreshDiag()
     }
 
+    func setSwipeSensitivity(_ level: String) {
+        swipeSensitivity = level
+        UserDefaults.standard.set(level, forKey: "swipeSensitivity")
+        webView?.evaluateJavaScript(
+            "window.ksSetSwipeSensitivity && " +
+            "ksSetSwipeSensitivity('\(level)')")
+        refreshDiag()
+    }
     func refreshDiag() {
         webView?.evaluateJavaScript("window.ksDiag && ksDiag()")
     }
@@ -72,6 +86,12 @@ final class WebViewModel: NSObject, ObservableObject {
         if sound != soundOn {
             soundOn = sound
             UserDefaults.standard.set(sound, forKey: "soundOn")
+        }
+        if let sens = d["swipeSensitivity"] as? String,
+           ["sensitive", "standard", "dull"].contains(sens),
+           sens != swipeSensitivity {
+            swipeSensitivity = sens
+            UserDefaults.standard.set(sens, forKey: "swipeSensitivity")
         }
         let swipe = d["swipe"] as? String ?? "none"
         let swipes = (d["swipes"] as? NSNumber)?.intValue ?? 0
@@ -409,7 +429,9 @@ struct WebView: UIViewRepresentable {
           videos: videos().length,
           swipe: (typeof swipeMethod !== 'undefined' && swipeMethod) ||
             'none',
-          swipes: (typeof swipeCount !== 'undefined' && swipeCount) || 0
+          swipes: (typeof swipeCount !== 'undefined' && swipeCount) || 0,
+          swipeSensitivity: (typeof swipeSensitivity !== 'undefined' &&
+            swipeSensitivity) || 'sensitive'
         };
         var key = JSON.stringify(d);
         if (key !== lastDiag) {
@@ -661,21 +683,42 @@ struct WebView: UIViewRepresentable {
         }
       }, { passive: true });
 
-      // Swipe switching (v1.0.6): desktop swiper expects wheel /
-      // keyboard / arrow clicks; touch swipes mostly fell under its
-      // threshold, so several swipes were needed per video. Own
-      // gesture: vertical drag >= 50px (or a fast flick >= 24px)
-      // fires exactly one slide change, immediately on touchmove --
-      // not waiting for touchend. Trigger order: swiper instance
-      // slideNext/slidePrev, then the page's prev/next arrow click,
-      // then ArrowDown/ArrowUp keys, then a wheel event.
+      // Swipe switching (v1.0.6, sensitivity tuned v1.0.7): desktop
+      // swiper expects wheel / keyboard / arrow clicks; touch swipes
+      // mostly fell under its threshold. Own gesture fires exactly
+      // one slide change immediately on touchmove. v1.0.6 still
+      // needed too large a swipe on device, so the default preset
+      // is now sensitive: 20px drag (or a fast 12px flick), 0.85
+      // follow damping, 300ms anti-double-fire lock. Menu presets:
+      // sensitive / standard / dull, persisted in localStorage.
+      // Trigger order: swiper instance slideNext/slidePrev, then
+      // the page's prev/next arrow click, then ArrowDown/ArrowUp
+      // keys, then a wheel event.
+      var swipePresets = {
+        sensitive: { threshold: 20, flick: 12, flickMs: 260,
+                     velocity: 0.35, damping: 0.85, lockMs: 300 },
+        standard:  { threshold: 35, flick: 18, flickMs: 280,
+                     velocity: 0.45, damping: 0.65, lockMs: 330 },
+        dull:      { threshold: 50, flick: 24, flickMs: 280,
+                     velocity: 0.55, damping: 0.45, lockMs: 380 }
+      };
+      var swipeSensitivity =
+        localStorage.getItem('ksSwipeSensitivity') || 'sensitive';
+      if (!swipePresets[swipeSensitivity]) swipeSensitivity = 'sensitive';
+      function swipePreset() { return swipePresets[swipeSensitivity]; }
+      window.ksSetSwipeSensitivity = function(level) {
+        if (!swipePresets[level]) return postDiag();
+        swipeSensitivity = level;
+        localStorage.setItem('ksSwipeSensitivity', level);
+        return postDiag();
+      };
       var swipeMethod = 'none', swipeCount = 0;
       var sw = null;             // active gesture state
       var lastSwitchAt = 0;
       var suppressClickUntil = 0;
       function switchVideo(dir) {  // dir: +1 next, -1 prev
         var now = Date.now();
-        if (now - lastSwitchAt < 380) return false;
+        if (now - lastSwitchAt < swipePreset().lockMs) return false;
         lastSwitchAt = now;
         var feed = document.querySelector('.swiper-feed');
         var inst = feed && (feed.swiper || feed.__swiper__);
@@ -733,10 +776,12 @@ struct WebView: UIViewRepresentable {
         var t = e.touches[0];
         var dx = t.clientX - sw.x, dy = t.clientY - sw.y;
         if (!sw.vertical) {
-          if (Math.abs(dx) > 14 && Math.abs(dx) > Math.abs(dy)) {
-            sw = null; return;   // horizontal: leave to edge gestures
+          // Clearly horizontal movement never switches: leave it to
+          // edge-back / other gestures (anti-misfire balance).
+          if (Math.abs(dx) > 10 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+            sw = null; return;
           }
-          if (Math.abs(dy) > 12 && Math.abs(dy) > Math.abs(dx) * 1.3) {
+          if (Math.abs(dy) > 8 && Math.abs(dy) > Math.abs(dx) * 1.3) {
             sw.vertical = true;
           } else return;
         }
@@ -746,7 +791,7 @@ struct WebView: UIViewRepresentable {
         e.stopPropagation();
         // Follow-the-finger feedback until the switch fires.
         var feed = document.querySelector('.swiper-feed');
-        if (!sw.fired && Math.abs(dy) >= 50) {
+        if (!sw.fired && Math.abs(dy) >= swipePreset().threshold) {
           sw.fired = true;
           if (feed) {
             feed.style.transition = 'transform .18s ease';
@@ -756,7 +801,7 @@ struct WebView: UIViewRepresentable {
         } else if (!sw.fired && feed) {
           feed.style.transition = 'none';
           feed.style.transform =
-            'translateY(' + Math.round(dy * 0.45) + 'px)';
+            'translateY(' + Math.round(dy * swipePreset().damping) + 'px)';
         }
       }, { passive: false, capture: true });
       function endSwipe(e) {
@@ -770,8 +815,11 @@ struct WebView: UIViewRepresentable {
           var t = e.changedTouches[0];
           var dy = t.clientY - sw.y;
           var dt = Date.now() - sw.t;
-          // Fast flick: short distance, quick release still switches.
-          if (Math.abs(dy) >= 24 && dt < 280 &&
+          // Fast flick: short distance + real velocity switches.
+          var preset = swipePreset();
+          var velocity = dt > 0 ? Math.abs(dy) / dt : 0;
+          if (Math.abs(dy) >= preset.flick && dt < preset.flickMs &&
+              velocity >= preset.velocity &&
               Math.abs(dy) > Math.abs(t.clientX - sw.x) * 1.3) {
             switchVideo(dy < 0 ? 1 : -1);
           }
